@@ -872,6 +872,456 @@
     };
 
     // ========================================
+    // 检测规避模块
+    // ========================================
+
+    const DetectionBypass = {
+        // 鼠标位置记录
+        lastMouseX: 0,
+        lastMouseY: 0,
+
+        // 键盘按键记录
+        lastKeyTime: 0,
+
+        // 是否已绕过可见性检测
+        visibilityBypassed: false,
+
+        // 是否已绕过焦点检测
+        focusBypassed: false,
+
+        /**
+         * 初始化检测规避模块
+         */
+        init() {
+            Logger.info('初始化检测规避模块');
+            this.bypassVisibilityCheck();
+            this.bypassFocusCheck();
+        },
+
+        /**
+         * 开始所有模拟
+         */
+        startAll() {
+            Logger.info('开始所有检测规避模拟');
+            this.startMouseSimulation();
+            this.startKeyboardSimulation();
+            State.setSimulationActive(true);
+        },
+
+        /**
+         * 停止所有模拟
+         */
+        stopAll() {
+            Logger.info('停止所有检测规避模拟');
+            this.stopMouseSimulation();
+            this.stopKeyboardSimulation();
+            State.setSimulationActive(false);
+        },
+
+        /**
+         * 开始鼠标移动模拟
+         */
+        startMouseSimulation() {
+            if (State.timers.mouse) {
+                Logger.debug('鼠标模拟已在运行');
+                return;
+            }
+
+            const config = Config.getSimulationConfig();
+            if (!config.mouse.enabled) {
+                Logger.debug('鼠标模拟已禁用');
+                return;
+            }
+
+            Logger.info(`开始鼠标移动模拟，间隔: ${config.mouse.interval}ms`);
+
+            State.timers.mouse = setInterval(() => {
+                this.simulateMouseMove();
+            }, config.mouse.interval);
+        },
+
+        /**
+         * 停止鼠标移动模拟
+         */
+        stopMouseSimulation() {
+            if (State.timers.mouse) {
+                clearInterval(State.timers.mouse);
+                State.timers.mouse = null;
+                Logger.info('鼠标移动模拟已停止');
+            }
+        },
+
+        /**
+         * 模拟鼠标移动
+         */
+        simulateMouseMove() {
+            try {
+                // 生成随机位置（在视口范围内）
+                const viewportWidth = window.innerWidth;
+                const viewportHeight = window.innerHeight;
+
+                // 随机移动距离（10-100像素）
+                const deltaX = Utils.random(-100, 100);
+                const deltaY = Utils.random(-100, 100);
+
+                // 计算新位置（保持在视口内）
+                const newX = Math.max(0, Math.min(viewportWidth, this.lastMouseX + deltaX));
+                const newY = Math.max(0, Math.min(viewportHeight, this.lastMouseY + deltaY));
+
+                // 创建鼠标移动事件
+                const mouseEvent = new MouseEvent('mousemove', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: newX,
+                    clientY: newY,
+                    screenX: newX + window.screenX,
+                    screenY: newY + window.screenY,
+                    movementX: deltaX,
+                    movementY: deltaY
+                });
+
+                // 分发事件到document
+                document.dispatchEvent(mouseEvent);
+
+                // 更新位置记录
+                this.lastMouseX = newX;
+                this.lastMouseY = newY;
+
+                Logger.debug(`鼠标移动到: (${newX}, ${newY})`);
+            } catch (e) {
+                Logger.error('鼠标移动模拟失败', e);
+            }
+        },
+
+        /**
+         * 开始键盘事件模拟
+         */
+        startKeyboardSimulation() {
+            if (State.timers.keyboard) {
+                Logger.debug('键盘模拟已在运行');
+                return;
+            }
+
+            const config = Config.getSimulationConfig();
+            if (!config.keyboard.enabled) {
+                Logger.debug('键盘模拟已禁用');
+                return;
+            }
+
+            Logger.info(`开始键盘事件模拟，间隔: ${config.keyboard.interval}ms`);
+
+            State.timers.keyboard = setInterval(() => {
+                this.simulateKeyPress();
+            }, config.keyboard.interval);
+        },
+
+        /**
+         * 停止键盘事件模拟
+         */
+        stopKeyboardSimulation() {
+            if (State.timers.keyboard) {
+                clearInterval(State.timers.keyboard);
+                State.timers.keyboard = null;
+                Logger.info('键盘事件模拟已停止');
+            }
+        },
+
+        /**
+         * 模拟键盘按键
+         */
+        simulateKeyPress() {
+            try {
+                // 常见的无害按键
+                const keys = [
+                    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+                    'Shift', 'Control', 'Alt', 'Meta'
+                ];
+
+                // 随机选择一个按键
+                const key = keys[Utils.random(0, keys.length - 1)];
+
+                // 创建键盘事件
+                const keyDownEvent = new KeyboardEvent('keydown', {
+                    bubbles: true,
+                    cancelable: true,
+                    key: key,
+                    code: `Key${key}`,
+                    keyCode: this.getKeyCode(key),
+                    which: this.getKeyCode(key),
+                    shiftKey: false,
+                    ctrlKey: false,
+                    altKey: false,
+                    metaKey: false
+                });
+
+                const keyUpEvent = new KeyboardEvent('keyup', {
+                    bubbles: true,
+                    cancelable: true,
+                    key: key,
+                    code: `Key${key}`,
+                    keyCode: this.getKeyCode(key),
+                    which: this.getKeyCode(key),
+                    shiftKey: false,
+                    ctrlKey: false,
+                    altKey: false,
+                    metaKey: false
+                });
+
+                // 分发事件
+                document.dispatchEvent(keyDownEvent);
+                setTimeout(() => {
+                    document.dispatchEvent(keyUpEvent);
+                }, Utils.random(50, 150));
+
+                // 更新记录
+                this.lastKeyTime = Date.now();
+
+                Logger.debug(`模拟键盘按键: ${key}`);
+            } catch (e) {
+                Logger.error('键盘事件模拟失败', e);
+            }
+        },
+
+        /**
+         * 获取按键keyCode
+         */
+        getKeyCode(key) {
+            const keyCodes = {
+                'ArrowLeft': 37,
+                'ArrowUp': 38,
+                'ArrowRight': 39,
+                'ArrowDown': 40,
+                'Shift': 16,
+                'Control': 17,
+                'Alt': 18,
+                'Meta': 91
+            };
+            return keyCodes[key] || 0;
+        },
+
+        /**
+         * 绕过可见性检测
+         */
+        bypassVisibilityCheck() {
+            if (this.visibilityBypassed) {
+                Logger.debug('可见性检测已绕过');
+                return;
+            }
+
+            Logger.info('开始绕过可见性检测');
+
+            try {
+                // 覆盖document.hidden属性
+                Object.defineProperty(document, 'hidden', {
+                    get: function () {
+                        return false;
+                    },
+                    configurable: true
+                });
+
+                // 覆盖document.visibilityState属性
+                Object.defineProperty(document, 'visibilityState', {
+                    get: function () {
+                        return 'visible';
+                    },
+                    configurable: true
+                });
+
+                // 阻止visibilitychange事件
+                const originalAddEventListener = document.addEventListener;
+                document.addEventListener = function (type, listener, options) {
+                    if (type === 'visibilitychange') {
+                        Logger.debug('阻止visibilitychange事件监听器添加');
+                        return;
+                    }
+                    return originalAddEventListener.call(this, type, listener, options);
+                };
+
+                // 分发可见性事件
+                const visibilityEvent = new Event('visibilitychange');
+                document.dispatchEvent(visibilityEvent);
+
+                this.visibilityBypassed = true;
+                Logger.info('可见性检测绕过成功');
+            } catch (e) {
+                Logger.error('绕过可见性检测失败', e);
+            }
+        },
+
+        /**
+         * 绕过焦点检测
+         */
+        bypassFocusCheck() {
+            if (this.focusBypassed) {
+                Logger.debug('焦点检测已绕过');
+                return;
+            }
+
+            Logger.info('开始绕过焦点检测');
+
+            try {
+                // 覆盖document.hasFocus方法
+                const originalHasFocus = document.hasFocus;
+                document.hasFocus = function () {
+                    return true;
+                };
+
+                // 阻止blur事件
+                window.addEventListener('blur', (e) => {
+                    e.stopImmediatePropagation();
+                    Logger.debug('阻止窗口blur事件');
+                }, true);
+
+                // 阻止focus事件
+                window.addEventListener('focus', (e) => {
+                    e.stopImmediatePropagation();
+                    Logger.debug('阻止窗口focus事件');
+                }, true);
+
+                this.focusBypassed = true;
+                Logger.info('焦点检测绕过成功');
+            } catch (e) {
+                Logger.error('绕过焦点检测失败', e);
+            }
+        },
+
+        /**
+         * 模拟鼠标点击
+         */
+        simulateClick(element) {
+            if (!element) {
+                Logger.error('无法模拟点击：元素不存在');
+                return false;
+            }
+
+            try {
+                const rect = element.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+
+                // 创建鼠标事件
+                const mouseDown = new MouseEvent('mousedown', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                const mouseUp = new MouseEvent('mouseup', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                const click = new MouseEvent('click', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                // 分发事件
+                element.dispatchEvent(mouseDown);
+                element.dispatchEvent(mouseUp);
+                element.dispatchEvent(click);
+
+                Logger.debug(`模拟点击元素: ${element.tagName}`);
+                return true;
+            } catch (e) {
+                Logger.error('模拟点击失败', e);
+                return false;
+            }
+        },
+
+        /**
+         * 模拟鼠标悬停
+         */
+        simulateHover(element) {
+            if (!element) {
+                Logger.error('无法模拟悬停：元素不存在');
+                return false;
+            }
+
+            try {
+                const rect = element.getBoundingClientRect();
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+
+                // 创建鼠标事件
+                const mouseOver = new MouseEvent('mouseover', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                const mouseEnter = new MouseEvent('mouseenter', {
+                    bubbles: false,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                const mouseMove = new MouseEvent('mousemove', {
+                    bubbles: true,
+                    cancelable: true,
+                    view: window,
+                    clientX: x,
+                    clientY: y
+                });
+
+                // 分发事件
+                element.dispatchEvent(mouseOver);
+                element.dispatchEvent(mouseEnter);
+                element.dispatchEvent(mouseMove);
+
+                Logger.debug(`模拟悬停元素: ${element.tagName}`);
+                return true;
+            } catch (e) {
+                Logger.error('模拟悬停失败', e);
+                return false;
+            }
+        },
+
+        /**
+         * 获取模拟状态
+         */
+        getStatus() {
+            return {
+                mouseSimulating: !!State.timers.mouse,
+                keyboardSimulating: !!State.timers.keyboard,
+                visibilityBypassed: this.visibilityBypassed,
+                focusBypassed: this.focusBypassed
+            };
+        },
+
+        /**
+         * 恢复所有检测
+         */
+        restore() {
+            Logger.info('恢复所有检测规避');
+
+            // 停止模拟
+            this.stopAll();
+
+            // 恢复可见性检测（部分恢复，因为完全恢复可能影响页面功能）
+            this.visibilityBypassed = false;
+
+            // 恢复焦点检测
+            this.focusBypassed = false;
+
+            Logger.info('检测规避已恢复');
+        }
+    };
+
+    // ========================================
     // 脚本入口
     // ========================================
 
