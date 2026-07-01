@@ -2699,11 +2699,26 @@
         // 初始化状态
         State.init();
 
+        // 初始化视频控制模块
+        VideoController.init();
+
+        // 初始化检测规避模块
+        DetectionBypass.init();
+
+        // 初始化页面监听模块
+        PageObserver.init();
+
+        // 初始化用户界面模块
+        UI.init();
+
         // 注册油猴菜单命令
         registerMenuCommands();
 
-        Logger.info('脚本基础模块初始化完成');
-        Logger.info('等待页面完全加载后开始执行功能');
+        // 设置页面卸载时的清理
+        setupCleanup();
+
+        Logger.info('所有模块初始化完成');
+        Logger.info('脚本已准备就绪，等待用户操作');
     }
 
     /**
@@ -2711,19 +2726,53 @@
      */
     function registerMenuCommands() {
         GM_registerMenuCommand('显示/隐藏控制面板', () => {
-            if (typeof UI !== 'undefined' && UI.toggle) {
-                UI.toggle();
-            }
+            UI.toggle();
+        });
+
+        GM_registerMenuCommand('启动脚本', () => {
+            UI.startScript();
+        });
+
+        GM_registerMenuCommand('停止脚本', () => {
+            UI.stopScript();
         });
 
         GM_registerMenuCommand('重置配置', () => {
-            Config.reset();
-            Logger.info('配置已重置');
+            UI.resetSettings();
         });
 
         GM_registerMenuCommand('查看日志', () => {
             const logs = Logger.getHistory(20);
             console.log('最近日志:', logs);
+        });
+    }
+
+    /**
+     * 设置页面卸载时的清理
+     */
+    function setupCleanup() {
+        // 页面卸载时清理资源
+        window.addEventListener('beforeunload', () => {
+            Logger.info('页面卸载，清理资源');
+            State.cleanup();
+            DetectionBypass.restore();
+            PageObserver.stop();
+            UI.destroy();
+        });
+
+        // 页面隐藏时暂停模拟
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                Logger.debug('页面隐藏，暂停模拟');
+                if (State.simulationActive) {
+                    DetectionBypass.stopAll();
+                }
+            } else {
+                Logger.debug('页面显示，恢复模拟');
+                if (State.isRunning && State.simulationActive) {
+                    DetectionBypass.startAll();
+                }
+            }
         });
     }
 
