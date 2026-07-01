@@ -1652,6 +1652,1030 @@
     };
 
     // ========================================
+    // 用户界面模块
+    // ========================================
+
+    const UI = {
+        // 面板元素
+        panel: null,
+
+        // 是否显示面板
+        isVisible: true,
+
+        // 是否正在拖拽
+        isDragging: false,
+
+        // 拖拽偏移
+        dragOffset: { x: 0, y: 0 },
+
+        // 状态更新定时器
+        statusTimer: null,
+
+        /**
+         * 初始化用户界面
+         */
+        init() {
+            Logger.info('初始化用户界面模块');
+            this.createPanel();
+            this.setupEventListeners();
+            this.setupShortcuts();
+            this.startStatusUpdate();
+        },
+
+        /**
+         * 创建控制面板
+         */
+        createPanel() {
+            Logger.debug('创建控制面板');
+
+            // 创建面板容器
+            this.panel = document.createElement('div');
+            this.panel.id = 'ewt360-helper-panel';
+            this.panel.innerHTML = this.getPanelHTML();
+
+            // 添加样式
+            this.addStyles();
+
+            // 添加到页面
+            document.body.appendChild(this.panel);
+
+            // 设置面板位置
+            this.setPanelPosition();
+
+            Logger.info('控制面板已创建');
+        },
+
+        /**
+         * 获取面板HTML
+         */
+        getPanelHTML() {
+            const speedConfig = Config.getSpeedConfig();
+            const currentSpeed = State.currentSpeed;
+            const isRunning = State.isRunning;
+            const simulationActive = State.simulationActive;
+
+            return `
+                <div class="ewt360-panel-header">
+                    <span class="ewt360-panel-title">E网通助手</span>
+                    <div class="ewt360-panel-controls">
+                        <button class="ewt360-btn ewt360-btn-minimize" title="最小化">─</button>
+                        <button class="ewt360-btn ewt360-btn-close" title="关闭">×</button>
+                    </div>
+                </div>
+                <div class="ewt360-panel-body">
+                    <!-- 速度控制区域 -->
+                    <div class="ewt360-section">
+                        <div class="ewt360-section-title">播放速度</div>
+                        <div class="ewt360-speed-control">
+                            <button class="ewt360-btn ewt360-btn-speed-down" title="减速">−</button>
+                            <span class="ewt360-speed-display">${currentSpeed.toFixed(1)}x</span>
+                            <button class="ewt360-btn ewt360-btn-speed-up" title="加速">+</button>
+                        </div>
+                        <div class="ewt360-speed-slider">
+                            <input type="range" class="ewt360-slider"
+                                   min="${speedConfig.min}" max="${speedConfig.max}"
+                                   step="${speedConfig.step}" value="${currentSpeed}">
+                        </div>
+                        <div class="ewt360-speed-presets">
+                            <button class="ewt360-btn ewt360-btn-preset" data-speed="1">1x</button>
+                            <button class="ewt360-btn ewt360-btn-preset" data-speed="2">2x</button>
+                            <button class="ewt360-btn ewt360-btn-preset" data-speed="5">5x</button>
+                            <button class="ewt360-btn ewt360-btn-preset" data-speed="10">10x</button>
+                            <button class="ewt360-btn ewt360-btn-preset" data-speed="50">50x</button>
+                        </div>
+                    </div>
+
+                    <!-- 检测规避区域 -->
+                    <div class="ewt360-section">
+                        <div class="ewt360-section-title">检测规避</div>
+                        <div class="ewt360-toggle-group">
+                            <label class="ewt360-toggle">
+                                <input type="checkbox" class="ewt360-toggle-input"
+                                       id="ewt360-mouse-toggle" ${simulationActive ? 'checked' : ''}>
+                                <span class="ewt360-toggle-label">鼠标模拟</span>
+                            </label>
+                            <label class="ewt360-toggle">
+                                <input type="checkbox" class="ewt360-toggle-input"
+                                       id="ewt360-keyboard-toggle" ${simulationActive ? 'checked' : ''}>
+                                <span class="ewt360-toggle-label">键盘模拟</span>
+                            </label>
+                        </div>
+                        <button class="ewt360-btn ewt360-btn-simulation-toggle">
+                            ${simulationActive ? '停止所有模拟' : '开始所有模拟'}
+                        </button>
+                    </div>
+
+                    <!-- 状态信息区域 -->
+                    <div class="ewt360-section">
+                        <div class="ewt360-section-title">状态信息</div>
+                        <div class="ewt360-status-info">
+                            <div class="ewt360-status-item">
+                                <span class="ewt360-status-label">脚本状态:</span>
+                                <span class="ewt360-status-value ewt360-status-running">${isRunning ? '运行中' : '已停止'}</span>
+                            </div>
+                            <div class="ewt360-status-item">
+                                <span class="ewt360-status-label">视频状态:</span>
+                                <span class="ewt360-status-value ewt360-status-video">${State.videoElement ? '已找到' : '未找到'}</span>
+                            </div>
+                            <div class="ewt360-status-item">
+                                <span class="ewt360-status-label">播放进度:</span>
+                                <span class="ewt360-status-value ewt360-status-progress">0%</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 操作按钮区域 -->
+                    <div class="ewt360-section">
+                        <div class="ewt360-btn-group">
+                            <button class="ewt360-btn ewt360-btn-start">启动脚本</button>
+                            <button class="ewt360-btn ewt360-btn-stop">停止脚本</button>
+                            <button class="ewt360-btn ewt360-btn-reset">重置设置</button>
+                        </div>
+                    </div>
+
+                    <!-- 日志区域 -->
+                    <div class="ewt360-section">
+                        <div class="ewt360-section-title">运行日志</div>
+                        <div class="ewt360-log-container">
+                            <div class="ewt360-log-content"></div>
+                        </div>
+                        <button class="ewt360-btn ewt360-btn-clear-log">清空日志</button>
+                    </div>
+                </div>
+                <div class="ewt360-panel-footer">
+                    <span class="ewt360-version">v${SCRIPT_VERSION}</span>
+                </div>
+            `;
+        },
+
+        /**
+         * 添加样式
+         */
+        addStyles() {
+            const styles = `
+                #ewt360-helper-panel {
+                    position: fixed;
+                    top: 20px;
+                    right: 20px;
+                    width: 300px;
+                    background: #1a1a2e;
+                    border: 1px solid #16213e;
+                    border-radius: 8px;
+                    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                    font-size: 14px;
+                    color: #eee;
+                    z-index: 999999;
+                    user-select: none;
+                    transition: opacity 0.3s ease;
+                }
+
+                #ewt360-helper-panel.minimized {
+                    width: 40px;
+                    height: 40px;
+                    overflow: hidden;
+                    border-radius: 50%;
+                    cursor: pointer;
+                }
+
+                #ewt360-helper-panel.minimized .ewt360-panel-body,
+                #ewt360-helper-panel.minimized .ewt360-panel-footer {
+                    display: none;
+                }
+
+                #ewt360-helper-panel.minimized .ewt360-panel-header {
+                    padding: 8px;
+                    justify-content: center;
+                }
+
+                #ewt360-helper-panel.minimized .ewt360-panel-title {
+                    display: none;
+                }
+
+                #ewt360-helper-panel.minimized .ewt360-panel-controls {
+                    display: none;
+                }
+
+                .ewt360-panel-header {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    padding: 10px 15px;
+                    background: #16213e;
+                    border-radius: 8px 8px 0 0;
+                    cursor: move;
+                }
+
+                .ewt360-panel-title {
+                    font-weight: bold;
+                    font-size: 16px;
+                    color: #00d4ff;
+                }
+
+                .ewt360-panel-controls {
+                    display: flex;
+                    gap: 5px;
+                }
+
+                .ewt360-btn {
+                    background: #0f3460;
+                    color: #eee;
+                    border: 1px solid #16213e;
+                    border-radius: 4px;
+                    padding: 5px 10px;
+                    cursor: pointer;
+                    font-size: 12px;
+                    transition: all 0.2s ease;
+                }
+
+                .ewt360-btn:hover {
+                    background: #1a5276;
+                    border-color: #00d4ff;
+                }
+
+                .ewt360-btn:active {
+                    transform: scale(0.95);
+                }
+
+                .ewt360-btn-minimize,
+                .ewt360-btn-close {
+                    width: 24px;
+                    height: 24px;
+                    padding: 0;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 14px;
+                }
+
+                .ewt360-btn-close:hover {
+                    background: #e74c3c;
+                }
+
+                .ewt360-panel-body {
+                    padding: 15px;
+                    max-height: 500px;
+                    overflow-y: auto;
+                }
+
+                .ewt360-section {
+                    margin-bottom: 15px;
+                    padding-bottom: 15px;
+                    border-bottom: 1px solid #16213e;
+                }
+
+                .ewt360-section:last-child {
+                    margin-bottom: 0;
+                    padding-bottom: 0;
+                    border-bottom: none;
+                }
+
+                .ewt360-section-title {
+                    font-weight: bold;
+                    margin-bottom: 10px;
+                    color: #00d4ff;
+                    font-size: 13px;
+                    text-transform: uppercase;
+                    letter-spacing: 1px;
+                }
+
+                .ewt360-speed-control {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 15px;
+                    margin-bottom: 10px;
+                }
+
+                .ewt360-speed-display {
+                    font-size: 24px;
+                    font-weight: bold;
+                    color: #00d4ff;
+                    min-width: 80px;
+                    text-align: center;
+                }
+
+                .ewt360-speed-slider {
+                    margin-bottom: 10px;
+                }
+
+                .ewt360-slider {
+                    width: 100%;
+                    height: 6px;
+                    -webkit-appearance: none;
+                    appearance: none;
+                    background: #0f3460;
+                    border-radius: 3px;
+                    outline: none;
+                }
+
+                .ewt360-slider::-webkit-slider-thumb {
+                    -webkit-appearance: none;
+                    appearance: none;
+                    width: 18px;
+                    height: 18px;
+                    background: #00d4ff;
+                    border-radius: 50%;
+                    cursor: pointer;
+                }
+
+                .ewt360-speed-presets {
+                    display: flex;
+                    gap: 5px;
+                    flex-wrap: wrap;
+                }
+
+                .ewt360-btn-preset {
+                    flex: 1;
+                    min-width: 40px;
+                    padding: 5px;
+                    font-size: 11px;
+                }
+
+                .ewt360-btn-preset.active {
+                    background: #00d4ff;
+                    color: #1a1a2e;
+                }
+
+                .ewt360-toggle-group {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 10px;
+                    margin-bottom: 10px;
+                }
+
+                .ewt360-toggle {
+                    display: flex;
+                    align-items: center;
+                    gap: 10px;
+                    cursor: pointer;
+                }
+
+                .ewt360-toggle-input {
+                    width: 18px;
+                    height: 18px;
+                    cursor: pointer;
+                }
+
+                .ewt360-toggle-label {
+                    font-size: 13px;
+                }
+
+                .ewt360-btn-simulation-toggle {
+                    width: 100%;
+                    padding: 8px;
+                }
+
+                .ewt360-status-info {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                }
+
+                .ewt360-status-item {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    font-size: 12px;
+                }
+
+                .ewt360-status-label {
+                    color: #aaa;
+                }
+
+                .ewt360-status-value {
+                    font-weight: bold;
+                }
+
+                .ewt360-status-running {
+                    color: #2ecc71;
+                }
+
+                .ewt360-status-video {
+                    color: #2ecc71;
+                }
+
+                .ewt360-status-progress {
+                    color: #00d4ff;
+                }
+
+                .ewt360-btn-group {
+                    display: flex;
+                    gap: 5px;
+                }
+
+                .ewt360-btn-group .ewt360-btn {
+                    flex: 1;
+                }
+
+                .ewt360-btn-start {
+                    background: #27ae60;
+                }
+
+                .ewt360-btn-start:hover {
+                    background: #2ecc71;
+                }
+
+                .ewt360-btn-stop {
+                    background: #e74c3c;
+                }
+
+                .ewt360-btn-stop:hover {
+                    background: #c0392b;
+                }
+
+                .ewt360-log-container {
+                    background: #0a0a1a;
+                    border: 1px solid #16213e;
+                    border-radius: 4px;
+                    padding: 10px;
+                    height: 120px;
+                    overflow-y: auto;
+                    font-family: 'Consolas', 'Courier New', monospace;
+                    font-size: 11px;
+                    line-height: 1.5;
+                    margin-bottom: 10px;
+                }
+
+                .ewt360-log-entry {
+                    padding: 2px 0;
+                    border-bottom: 1px solid #16213e;
+                }
+
+                .ewt360-log-entry:last-child {
+                    border-bottom: none;
+                }
+
+                .ewt360-log-time {
+                    color: #666;
+                    margin-right: 8px;
+                }
+
+                .ewt360-log-level {
+                    font-weight: bold;
+                    margin-right: 8px;
+                }
+
+                .ewt360-log-level-DEBUG {
+                    color: #95a5a6;
+                }
+
+                .ewt360-log-level-INFO {
+                    color: #3498db;
+                }
+
+                .ewt360-log-level-WARN {
+                    color: #f39c12;
+                }
+
+                .ewt360-log-level-ERROR {
+                    color: #e74c3c;
+                }
+
+                .ewt360-log-message {
+                    color: #eee;
+                }
+
+                .ewt360-btn-clear-log {
+                    width: 100%;
+                    padding: 5px;
+                    font-size: 11px;
+                }
+
+                .ewt360-panel-footer {
+                    padding: 8px 15px;
+                    background: #16213e;
+                    border-radius: 0 0 8px 8px;
+                    text-align: center;
+                }
+
+                .ewt360-version {
+                    font-size: 11px;
+                    color: #666;
+                }
+            `;
+
+            GM_addStyle(styles);
+        },
+
+        /**
+         * 设置面板位置
+         */
+        setPanelPosition() {
+            const uiConfig = Config.getUIConfig();
+            const panel = this.panel;
+
+            switch (uiConfig.position) {
+                case 'top-left':
+                    panel.style.top = '20px';
+                    panel.style.left = '20px';
+                    panel.style.right = 'auto';
+                    panel.style.bottom = 'auto';
+                    break;
+                case 'top-right':
+                    panel.style.top = '20px';
+                    panel.style.right = '20px';
+                    panel.style.left = 'auto';
+                    panel.style.bottom = 'auto';
+                    break;
+                case 'bottom-left':
+                    panel.style.bottom = '20px';
+                    panel.style.left = '20px';
+                    panel.style.right = 'auto';
+                    panel.style.top = 'auto';
+                    break;
+                case 'bottom-right':
+                    panel.style.bottom = '20px';
+                    panel.style.right = '20px';
+                    panel.style.left = 'auto';
+                    panel.style.top = 'auto';
+                    break;
+            }
+
+            panel.style.opacity = uiConfig.opacity;
+        },
+
+        /**
+         * 设置事件监听
+         */
+        setupEventListeners() {
+            // 面板拖拽
+            this.setupDrag();
+
+            // 速度控制按钮
+            this.setupSpeedControls();
+
+            // 检测规避控制
+            this.setupSimulationControls();
+
+            // 操作按钮
+            this.setupActionButtons();
+
+            // 日志控制
+            this.setupLogControls();
+        },
+
+        /**
+         * 设置拖拽功能
+         */
+        setupDrag() {
+            const header = this.panel.querySelector('.ewt360-panel-header');
+            const panel = this.panel;
+
+            header.addEventListener('mousedown', (e) => {
+                if (e.target.closest('.ewt360-panel-controls')) {
+                    return;
+                }
+
+                this.isDragging = true;
+                const rect = panel.getBoundingClientRect();
+                this.dragOffset.x = e.clientX - rect.left;
+                this.dragOffset.y = e.clientY - rect.top;
+
+                panel.style.transition = 'none';
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (!this.isDragging) return;
+
+                const x = e.clientX - this.dragOffset.x;
+                const y = e.clientY - this.dragOffset.y;
+
+                panel.style.left = `${x}px`;
+                panel.style.top = `${y}px`;
+                panel.style.right = 'auto';
+                panel.style.bottom = 'auto';
+            });
+
+            document.addEventListener('mouseup', () => {
+                this.isDragging = false;
+                panel.style.transition = 'opacity 0.3s ease';
+            });
+        },
+
+        /**
+         * 设置速度控制
+         */
+        setupSpeedControls() {
+            // 减速按钮
+            const speedDownBtn = this.panel.querySelector('.ewt360-btn-speed-down');
+            speedDownBtn.addEventListener('click', () => {
+                VideoController.speedDown();
+                this.updateSpeedDisplay();
+            });
+
+            // 加速按钮
+            const speedUpBtn = this.panel.querySelector('.ewt360-btn-speed-up');
+            speedUpBtn.addEventListener('click', () => {
+                VideoController.speedUp();
+                this.updateSpeedDisplay();
+            });
+
+            // 速度滑块
+            const slider = this.panel.querySelector('.ewt360-slider');
+            slider.addEventListener('input', (e) => {
+                const speed = parseFloat(e.target.value);
+                VideoController.setSpeed(speed);
+                this.updateSpeedDisplay();
+            });
+
+            // 预设按钮
+            const presetBtns = this.panel.querySelectorAll('.ewt360-btn-preset');
+            presetBtns.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const speed = parseFloat(btn.dataset.speed);
+                    VideoController.setSpeed(speed);
+                    this.updateSpeedDisplay();
+                    this.updatePresetButtons(speed);
+                });
+            });
+
+            // 最小化按钮
+            const minimizeBtn = this.panel.querySelector('.ewt360-btn-minimize');
+            minimizeBtn.addEventListener('click', () => {
+                this.panel.classList.toggle('minimized');
+            });
+
+            // 关闭按钮
+            const closeBtn = this.panel.querySelector('.ewt360-btn-close');
+            closeBtn.addEventListener('click', () => {
+                this.hide();
+            });
+
+            // 最小化状态点击恢复
+            this.panel.addEventListener('click', (e) => {
+                if (this.panel.classList.contains('minimized')) {
+                    this.panel.classList.remove('minimized');
+                }
+            });
+        },
+
+        /**
+         * 设置模拟控制
+         */
+        setupSimulationControls() {
+            // 鼠标模拟开关
+            const mouseToggle = this.panel.querySelector('#ewt360-mouse-toggle');
+            mouseToggle.addEventListener('change', (e) => {
+                if (e.target.checked) {
+                    DetectionBypass.startMouseSimulation();
+                } else {
+                    DetectionBypass.stopMouseSimulation();
+                }
+            });
+
+            // 键盘模拟开关
+            const keyboardToggle = this.panel.querySelector('#ewt360-keyboard-toggle');
+            keyboardToggle.addEventListener('change', (e) => {
+                if (e.target.checked) {
+                    DetectionBypass.startKeyboardSimulation();
+                } else {
+                    DetectionBypass.stopKeyboardSimulation();
+                }
+            });
+
+            // 所有模拟开关
+            const simulationToggle = this.panel.querySelector('.ewt360-btn-simulation-toggle');
+            simulationToggle.addEventListener('click', () => {
+                if (State.simulationActive) {
+                    DetectionBypass.stopAll();
+                    simulationToggle.textContent = '开始所有模拟';
+                    mouseToggle.checked = false;
+                    keyboardToggle.checked = false;
+                } else {
+                    DetectionBypass.startAll();
+                    simulationToggle.textContent = '停止所有模拟';
+                    mouseToggle.checked = true;
+                    keyboardToggle.checked = true;
+                }
+            });
+        },
+
+        /**
+         * 设置操作按钮
+         */
+        setupActionButtons() {
+            // 启动脚本按钮
+            const startBtn = this.panel.querySelector('.ewt360-btn-start');
+            startBtn.addEventListener('click', () => {
+                this.startScript();
+            });
+
+            // 停止脚本按钮
+            const stopBtn = this.panel.querySelector('.ewt360-btn-stop');
+            stopBtn.addEventListener('click', () => {
+                this.stopScript();
+            });
+
+            // 重置设置按钮
+            const resetBtn = this.panel.querySelector('.ewt360-btn-reset');
+            resetBtn.addEventListener('click', () => {
+                this.resetSettings();
+            });
+        },
+
+        /**
+         * 设置日志控制
+         */
+        setupLogControls() {
+            // 清空日志按钮
+            const clearLogBtn = this.panel.querySelector('.ewt360-btn-clear-log');
+            clearLogBtn.addEventListener('click', () => {
+                Logger.clearHistory();
+                this.clearLogDisplay();
+            });
+        },
+
+        /**
+         * 设置快捷键
+         */
+        setupShortcuts() {
+            const shortcutsConfig = Config.getShortcutsConfig();
+
+            document.addEventListener('keydown', (e) => {
+                // 检查快捷键
+                for (const [action, shortcut] of Object.entries(shortcutsConfig)) {
+                    if (this.matchShortcut(e, shortcut)) {
+                        e.preventDefault();
+                        this.handleShortcut(action);
+                        break;
+                    }
+                }
+            });
+        },
+
+        /**
+         * 匹配快捷键
+         */
+        matchShortcut(event, shortcut) {
+            return (
+                event.ctrlKey === shortcut.ctrl &&
+                event.shiftKey === shortcut.shift &&
+                event.key === shortcut.key
+            );
+        },
+
+        /**
+         * 处理快捷键
+         */
+        handleShortcut(action) {
+            switch (action) {
+                case 'togglePanel':
+                    this.toggle();
+                    break;
+                case 'speedUp':
+                    VideoController.speedUp();
+                    this.updateSpeedDisplay();
+                    break;
+                case 'speedDown':
+                    VideoController.speedDown();
+                    this.updateSpeedDisplay();
+                    break;
+                case 'resetSpeed':
+                    VideoController.resetSpeed();
+                    this.updateSpeedDisplay();
+                    break;
+            }
+        },
+
+        /**
+         * 启动脚本
+         */
+        startScript() {
+            Logger.info('启动脚本');
+
+            // 初始化视频控制
+            VideoController.init();
+
+            // 突破速度限制
+            VideoController.breakSpeedLimit();
+
+            // 应用当前速度
+            VideoController.setSpeed(State.currentSpeed);
+
+            // 启动检测规避
+            DetectionBypass.startAll();
+
+            // 设置状态
+            State.setRunning(true);
+
+            // 更新UI
+            this.updateStatus();
+            this.updateSimulationControls(true);
+
+            Logger.info('脚本已启动');
+        },
+
+        /**
+         * 停止脚本
+         */
+        stopScript() {
+            Logger.info('停止脚本');
+
+            // 停止检测规避
+            DetectionBypass.stopAll();
+
+            // 恢复原始速度
+            VideoController.restore();
+
+            // 设置状态
+            State.setRunning(false);
+
+            // 更新UI
+            this.updateStatus();
+            this.updateSimulationControls(false);
+
+            Logger.info('脚本已停止');
+        },
+
+        /**
+         * 重置设置
+         */
+        resetSettings() {
+            Logger.info('重置设置');
+
+            // 停止脚本
+            this.stopScript();
+
+            // 重置配置
+            Config.reset();
+
+            // 重置速度显示
+            this.updateSpeedDisplay();
+
+            // 更新UI
+            this.updateStatus();
+
+            Logger.info('设置已重置');
+        },
+
+        /**
+         * 更新速度显示
+         */
+        updateSpeedDisplay() {
+            const speedDisplay = this.panel.querySelector('.ewt360-speed-display');
+            const slider = this.panel.querySelector('.ewt360-slider');
+
+            if (speedDisplay) {
+                speedDisplay.textContent = `${State.currentSpeed.toFixed(1)}x`;
+            }
+
+            if (slider) {
+                slider.value = State.currentSpeed;
+            }
+
+            this.updatePresetButtons(State.currentSpeed);
+        },
+
+        /**
+         * 更新预设按钮状态
+         */
+        updatePresetButtons(currentSpeed) {
+            const presetBtns = this.panel.querySelectorAll('.ewt360-btn-preset');
+            presetBtns.forEach(btn => {
+                const speed = parseFloat(btn.dataset.speed);
+                btn.classList.toggle('active', Math.abs(speed - currentSpeed) < 0.1);
+            });
+        },
+
+        /**
+         * 更新状态显示
+         */
+        updateStatus() {
+            const statusRunning = this.panel.querySelector('.ewt360-status-running');
+            const statusVideo = this.panel.querySelector('.ewt360-status-video');
+            const statusProgress = this.panel.querySelector('.ewt360-status-progress');
+
+            if (statusRunning) {
+                statusRunning.textContent = State.isRunning ? '运行中' : '已停止';
+                statusRunning.style.color = State.isRunning ? '#2ecc71' : '#e74c3c';
+            }
+
+            if (statusVideo) {
+                statusVideo.textContent = State.videoElement ? '已找到' : '未找到';
+                statusVideo.style.color = State.videoElement ? '#2ecc71' : '#e74c3c';
+            }
+
+            if (statusProgress) {
+                const progress = VideoController.getProgress();
+                statusProgress.textContent = `${progress.percentage.toFixed(1)}%`;
+            }
+        },
+
+        /**
+         * 更新模拟控制状态
+         */
+        updateSimulationControls(active) {
+            const mouseToggle = this.panel.querySelector('#ewt360-mouse-toggle');
+            const keyboardToggle = this.panel.querySelector('#ewt360-keyboard-toggle');
+            const simulationToggle = this.panel.querySelector('.ewt360-btn-simulation-toggle');
+
+            if (mouseToggle) mouseToggle.checked = active;
+            if (keyboardToggle) keyboardToggle.checked = active;
+            if (simulationToggle) {
+                simulationToggle.textContent = active ? '停止所有模拟' : '开始所有模拟';
+            }
+        },
+
+        /**
+         * 开始状态更新定时器
+         */
+        startStatusUpdate() {
+            this.statusTimer = setInterval(() => {
+                this.updateStatus();
+            }, 1000);
+        },
+
+        /**
+         * 更新日志显示
+         */
+        updateLog(logEntry) {
+            const logContent = this.panel.querySelector('.ewt360-log-content');
+            if (!logContent) return;
+
+            const logElement = document.createElement('div');
+            logElement.className = 'ewt360-log-entry';
+            logElement.innerHTML = `
+                <span class="ewt360-log-time">${logEntry.timestamp}</span>
+                <span class="ewt360-log-level ewt360-log-level-${logEntry.level}">${logEntry.level}</span>
+                <span class="ewt360-log-message">${logEntry.message}</span>
+            `;
+
+            logContent.appendChild(logElement);
+
+            // 自动滚动到底部
+            const logContainer = this.panel.querySelector('.ewt360-log-container');
+            if (logContainer) {
+                logContainer.scrollTop = logContainer.scrollHeight;
+            }
+
+            // 限制日志数量
+            const logEntries = logContent.querySelectorAll('.ewt360-log-entry');
+            if (logEntries.length > 50) {
+                logEntries[0].remove();
+            }
+        },
+
+        /**
+         * 清空日志显示
+         */
+        clearLogDisplay() {
+            const logContent = this.panel.querySelector('.ewt360-log-content');
+            if (logContent) {
+                logContent.innerHTML = '';
+            }
+        },
+
+        /**
+         * 显示面板
+         */
+        show() {
+            if (this.panel) {
+                this.panel.style.display = 'block';
+                this.isVisible = true;
+                Logger.debug('面板已显示');
+            }
+        },
+
+        /**
+         * 隐藏面板
+         */
+        hide() {
+            if (this.panel) {
+                this.panel.style.display = 'none';
+                this.isVisible = false;
+                Logger.debug('面板已隐藏');
+            }
+        },
+
+        /**
+         * 切换面板显示
+         */
+        toggle() {
+            if (this.isVisible) {
+                this.hide();
+            } else {
+                this.show();
+            }
+        },
+
+        /**
+         * 销毁UI
+         */
+        destroy() {
+            if (this.statusTimer) {
+                clearInterval(this.statusTimer);
+            }
+
+            if (this.panel) {
+                this.panel.remove();
+            }
+
+            Logger.info('用户界面已销毁');
+        }
+    };
+
+    // ========================================
     // 脚本入口
     // ========================================
 
