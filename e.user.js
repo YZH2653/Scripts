@@ -1,10 +1,606 @@
 // ==UserScript==
-// @name         New Userscript
-// @namespace    https://bbs.tampermonkey.net.cn/
-// @version      0.1.0
-// @description  try to take over the world!
-// @author       You
+// @name         升学e网通快速刷课脚本
+// @namespace    https://github.com/ewt360-helper
+// @version      1.0.0
+// @description  快速完成升学e网通网课，支持50倍速播放和检测规避
+// @author       EWT360 Helper
+// @match        https://www.ewt360.com/*
+// @match        https://ewt360.com/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addStyle
+// @grant        GM_log
+// @grant        GM_registerMenuCommand
+// @run-at       document-end
 // @license      MIT
 // ==/UserScript==
 
-// 在此处键入代码……
+(function () {
+    'use strict';
+
+    // ========================================
+    // 常量定义
+    // ========================================
+
+    const SCRIPT_NAME = '升学e网通快速刷课脚本';
+    const SCRIPT_VERSION = '1.0.0';
+    const STORAGE_PREFIX = 'ewt360_';
+
+    // 默认配置
+    const DEFAULT_CONFIG = {
+        // 速度设置
+        speed: {
+            min: 1,
+            max: 50,
+            default: 1,
+            step: 0.5
+        },
+        // 模拟设置
+        simulation: {
+            mouse: {
+                interval: 5000,
+                enabled: true
+            },
+            keyboard: {
+                interval: 10000,
+                enabled: true
+            },
+            visibility: {
+                enabled: true
+            }
+        },
+        // UI设置
+        ui: {
+            position: 'top-right',
+            opacity: 0.9,
+            theme: 'dark',
+            showPanel: true
+        },
+        // 快捷键设置
+        shortcuts: {
+            togglePanel: { ctrl: true, shift: true, key: 'S' },
+            speedUp: { ctrl: true, shift: true, key: '+' },
+            speedDown: { ctrl: true, shift: true, key: '-' },
+            resetSpeed: { ctrl: true, shift: true, key: 'R' }
+        }
+    };
+
+    // ========================================
+    // 工具函数模块
+    // ========================================
+
+    const Utils = {
+        /**
+         * 生成存储键名
+         */
+        getStorageKey(key) {
+            return `${STORAGE_PREFIX}${key}`;
+        },
+
+        /**
+         * 安全获取存储的配置
+         */
+        getStoredConfig() {
+            try {
+                const stored = GM_getValue(this.getStorageKey('config'), null);
+                if (stored) {
+                    return JSON.parse(stored);
+                }
+            } catch (e) {
+                Logger.error('读取存储配置失败', e);
+            }
+            return null;
+        },
+
+        /**
+         * 安全保存配置到存储
+         */
+        saveConfig(config) {
+            try {
+                GM_setValue(this.getStorageKey('config'), JSON.stringify(config));
+                Logger.info('配置已保存');
+            } catch (e) {
+                Logger.error('保存配置失败', e);
+            }
+        },
+
+        /**
+         * 合并配置对象
+         */
+        mergeConfig(target, source) {
+            const result = { ...target };
+            for (const key in source) {
+                if (source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])) {
+                    result[key] = this.mergeConfig(target[key] || {}, source[key]);
+                } else {
+                    result[key] = source[key];
+                }
+            }
+            return result;
+        },
+
+        /**
+         * 延迟执行
+         */
+        delay(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        },
+
+        /**
+         * 随机数生成
+         */
+        random(min, max) {
+            return Math.floor(Math.random() * (max - min + 1)) + min;
+        },
+
+        /**
+         * 随机浮点数
+         */
+        randomFloat(min, max) {
+            return Math.random() * (max - min) + min;
+        },
+
+        /**
+         * 节流函数
+         */
+        throttle(func, limit) {
+            let inThrottle;
+            return function (...args) {
+                if (!inThrottle) {
+                    func.apply(this, args);
+                    inThrottle = true;
+                    setTimeout(() => inThrottle = false, limit);
+                }
+            };
+        },
+
+        /**
+         * 防抖函数
+         */
+        debounce(func, wait) {
+            let timeout;
+            return function (...args) {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => func.apply(this, args), wait);
+            };
+        },
+
+        /**
+         * 检查是否在目标页面
+         */
+        isTargetPage() {
+            return window.location.hostname.includes('ewt360.com');
+        },
+
+        /**
+         * 获取当前时间戳
+         */
+        getTimestamp() {
+            return new Date().toLocaleTimeString('zh-CN', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+            });
+        }
+    };
+
+    // ========================================
+    // 日志模块
+    // ========================================
+
+    const Logger = {
+        // 日志级别
+        levels: {
+            DEBUG: 0,
+            INFO: 1,
+            WARN: 2,
+            ERROR: 3
+        },
+
+        // 当前日志级别
+        currentLevel: 1,
+
+        // 日志历史
+        history: [],
+
+        // 最大历史记录数
+        maxHistory: 100,
+
+        /**
+         * 设置日志级别
+         */
+        setLevel(level) {
+            if (this.levels[level] !== undefined) {
+                this.currentLevel = this.levels[level];
+            }
+        },
+
+        /**
+         * 添加日志
+         */
+        addLog(level, message, data = null) {
+            if (this.levels[level] < this.currentLevel) {
+                return;
+            }
+
+            const logEntry = {
+                timestamp: Utils.getTimestamp(),
+                level: level,
+                message: message,
+                data: data
+            };
+
+            // 添加到历史记录
+            this.history.push(logEntry);
+            if (this.history.length > this.maxHistory) {
+                this.history.shift();
+            }
+
+            // 输出到控制台
+            const consoleMessage = `[${SCRIPT_NAME}] ${logEntry.timestamp} [${level}] ${message}`;
+
+            switch (level) {
+                case 'DEBUG':
+                    console.debug(consoleMessage, data || '');
+                    break;
+                case 'INFO':
+                    console.info(consoleMessage, data || '');
+                    break;
+                case 'WARN':
+                    console.warn(consoleMessage, data || '');
+                    break;
+                case 'ERROR':
+                    console.error(consoleMessage, data || '');
+                    break;
+            }
+
+            // 使用GM_log记录
+            GM_log(`${level}: ${message}`);
+
+            // 触发日志更新事件
+            if (typeof UI !== 'undefined' && UI.updateLog) {
+                UI.updateLog(logEntry);
+            }
+        },
+
+        /**
+         * 调试日志
+         */
+        debug(message, data) {
+            this.addLog('DEBUG', message, data);
+        },
+
+        /**
+         * 信息日志
+         */
+        info(message, data) {
+            this.addLog('INFO', message, data);
+        },
+
+        /**
+         * 警告日志
+         */
+        warn(message, data) {
+            this.addLog('WARN', message, data);
+        },
+
+        /**
+         * 错误日志
+         */
+        error(message, data) {
+            this.addLog('ERROR', message, data);
+        },
+
+        /**
+         * 获取日志历史
+         */
+        getHistory(count = 10) {
+            return this.history.slice(-count);
+        },
+
+        /**
+         * 清空日志历史
+         */
+        clearHistory() {
+            this.history = [];
+        }
+    };
+
+    // ========================================
+    // 配置管理模块
+    // ========================================
+
+    const Config = {
+        // 当前配置
+        current: null,
+
+        /**
+         * 初始化配置
+         */
+        init() {
+            Logger.info('初始化配置管理模块');
+
+            // 加载存储的配置
+            const storedConfig = Utils.getStoredConfig();
+
+            // 合并默认配置和存储配置
+            if (storedConfig) {
+                this.current = Utils.mergeConfig(DEFAULT_CONFIG, storedConfig);
+                Logger.info('已加载存储的配置');
+            } else {
+                this.current = { ...DEFAULT_CONFIG };
+                Logger.info('使用默认配置');
+            }
+
+            // 保存配置（确保存储中有最新配置）
+            this.save();
+
+            return this.current;
+        },
+
+        /**
+         * 获取配置值
+         */
+        get(path) {
+            const keys = path.split('.');
+            let value = this.current;
+
+            for (const key of keys) {
+                if (value && typeof value === 'object' && key in value) {
+                    value = value[key];
+                } else {
+                    return undefined;
+                }
+            }
+
+            return value;
+        },
+
+        /**
+         * 设置配置值
+         */
+        set(path, value) {
+            const keys = path.split('.');
+            let obj = this.current;
+
+            for (let i = 0; i < keys.length - 1; i++) {
+                const key = keys[i];
+                if (!(key in obj) || typeof obj[key] !== 'object') {
+                    obj[key] = {};
+                }
+                obj = obj[key];
+            }
+
+            obj[keys[keys.length - 1]] = value;
+            this.save();
+
+            Logger.debug(`配置已更新: ${path} = ${value}`);
+        },
+
+        /**
+         * 重置配置为默认值
+         */
+        reset() {
+            this.current = { ...DEFAULT_CONFIG };
+            this.save();
+            Logger.info('配置已重置为默认值');
+        },
+
+        /**
+         * 保存配置到存储
+         */
+        save() {
+            Utils.saveConfig(this.current);
+        },
+
+        /**
+         * 获取速度配置
+         */
+        getSpeedConfig() {
+            return this.current.speed;
+        },
+
+        /**
+         * 获取模拟配置
+         */
+        getSimulationConfig() {
+            return this.current.simulation;
+        },
+
+        /**
+         * 获取UI配置
+         */
+        getUIConfig() {
+            return this.current.ui;
+        },
+
+        /**
+         * 获取快捷键配置
+         */
+        getShortcutsConfig() {
+            return this.current.shortcuts;
+        }
+    };
+
+    // ========================================
+    // 状态管理模块
+    // ========================================
+
+    const State = {
+        // 脚本运行状态
+        isRunning: false,
+
+        // 当前播放速度
+        currentSpeed: 1,
+
+        // 模拟状态
+        simulationActive: false,
+
+        // 视频元素引用
+        videoElement: null,
+
+        // 定时器引用
+        timers: {
+            mouse: null,
+            keyboard: null,
+            monitor: null
+        },
+
+        // 事件监听器引用
+        listeners: [],
+
+        /**
+         * 初始化状态
+         */
+        init() {
+            Logger.info('初始化状态管理模块');
+            this.currentSpeed = Config.get('speed.default');
+        },
+
+        /**
+         * 设置运行状态
+         */
+        setRunning(running) {
+            this.isRunning = running;
+            Logger.info(`脚本运行状态: ${running ? '运行中' : '已停止'}`);
+        },
+
+        /**
+         * 设置当前速度
+         */
+        setSpeed(speed) {
+            const speedConfig = Config.getSpeedConfig();
+            const clampedSpeed = Math.max(speedConfig.min, Math.min(speedConfig.max, speed));
+            this.currentSpeed = clampedSpeed;
+            Logger.info(`播放速度已设置: ${clampedSpeed}x`);
+            return clampedSpeed;
+        },
+
+        /**
+         * 设置模拟状态
+         */
+        setSimulationActive(active) {
+            this.simulationActive = active;
+            Logger.info(`模拟状态: ${active ? '已启用' : '已禁用'}`);
+        },
+
+        /**
+         * 设置视频元素
+         */
+        setVideoElement(element) {
+            this.videoElement = element;
+            if (element) {
+                Logger.info('已找到视频元素');
+            }
+        },
+
+        /**
+         * 清理定时器
+         */
+        clearTimers() {
+            if (this.timers.mouse) {
+                clearInterval(this.timers.mouse);
+                this.timers.mouse = null;
+            }
+            if (this.timers.keyboard) {
+                clearInterval(this.timers.keyboard);
+                this.timers.keyboard = null;
+            }
+            if (this.timers.monitor) {
+                clearInterval(this.timers.monitor);
+                this.timers.monitor = null;
+            }
+            Logger.debug('所有定时器已清理');
+        },
+
+        /**
+         * 添加事件监听器引用
+         */
+        addListener(element, event, handler) {
+            this.listeners.push({ element, event, handler });
+        },
+
+        /**
+         * 清理所有事件监听器
+         */
+        clearListeners() {
+            this.listeners.forEach(({ element, event, handler }) => {
+                try {
+                    element.removeEventListener(event, handler);
+                } catch (e) {
+                    // 忽略移除失败的情况
+                }
+            });
+            this.listeners = [];
+            Logger.debug('所有事件监听器已清理');
+        },
+
+        /**
+         * 完全清理状态
+         */
+        cleanup() {
+            this.clearTimers();
+            this.clearListeners();
+            this.isRunning = false;
+            this.simulationActive = false;
+            this.videoElement = null;
+            Logger.info('状态已完全清理');
+        }
+    };
+
+    // ========================================
+    // 脚本入口
+    // ========================================
+
+    /**
+     * 脚本主入口
+     */
+    function main() {
+        Logger.info(`${SCRIPT_NAME} v${SCRIPT_VERSION} 开始加载`);
+
+        // 检查是否在目标页面
+        if (!Utils.isTargetPage()) {
+            Logger.info('不在目标页面，脚本不执行');
+            return;
+        }
+
+        Logger.info('检测到升学e网通页面，开始初始化');
+
+        // 初始化配置
+        Config.init();
+
+        // 初始化状态
+        State.init();
+
+        // 注册油猴菜单命令
+        registerMenuCommands();
+
+        Logger.info('脚本基础模块初始化完成');
+        Logger.info('等待页面完全加载后开始执行功能');
+    }
+
+    /**
+     * 注册油猴菜单命令
+     */
+    function registerMenuCommands() {
+        GM_registerMenuCommand('显示/隐藏控制面板', () => {
+            if (typeof UI !== 'undefined' && UI.toggle) {
+                UI.toggle();
+            }
+        });
+
+        GM_registerMenuCommand('重置配置', () => {
+            Config.reset();
+            Logger.info('配置已重置');
+        });
+
+        GM_registerMenuCommand('查看日志', () => {
+            const logs = Logger.getHistory(20);
+            console.log('最近日志:', logs);
+        });
+    }
+
+    // 启动脚本
+    main();
+
+})();
