@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         升学e网通快速刷课脚本
 // @namespace    https://github.com/ewt360-helper
-// @version      1.0.0
+// @version      1.0.1
 // @description  快速完成升学e网通网课，支持50倍速播放和检测规避
 // @author       EWT360 Helper
 // @match        https://www.ewt360.com/*
 // @match        https://ewt360.com/*
+// @match        https://web.ewt360.com/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
@@ -23,7 +24,7 @@
     // ========================================
 
     const SCRIPT_NAME = '升学e网通快速刷课脚本';
-    const SCRIPT_VERSION = '1.0.0';
+    const SCRIPT_VERSION = '1.0.1';
     const STORAGE_PREFIX = 'ewt360_';
 
     // 默认配置
@@ -169,7 +170,15 @@
          * 检查是否在目标页面
          */
         isTargetPage() {
-            return window.location.hostname.includes('ewt360.com');
+            const hostname = window.location.hostname;
+            return hostname.includes('ewt360.com') || hostname.includes('web.ewt360.com');
+        },
+
+        /**
+         * 检查是否是课程播放页面
+         */
+        isCoursePlayPage() {
+            return window.location.href.includes('/course-play');
         },
 
         /**
