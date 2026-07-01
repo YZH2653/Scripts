@@ -1322,6 +1322,336 @@
     };
 
     // ========================================
+    // 页面监听模块
+    // ========================================
+
+    const PageObserver = {
+        // MutationObserver实例
+        mutationObserver: null,
+
+        // 是否已初始化
+        initialized: false,
+
+        /**
+         * 初始化页面监听模块
+         */
+        init() {
+            Logger.info('初始化页面监听模块');
+            this.setupMutationObserver();
+            this.setupVideoElementListener();
+            this.setupNavigationListener();
+            this.initialized = true;
+        },
+
+        /**
+         * 设置DOM变化监听
+         */
+        setupMutationObserver() {
+            if (this.mutationObserver) {
+                Logger.debug('MutationObserver已存在');
+                return;
+            }
+
+            Logger.debug('设置DOM变化监听');
+
+            this.mutationObserver = new MutationObserver((mutations) => {
+                this.handleMutations(mutations);
+            });
+
+            // 开始观察document.body
+            if (document.body) {
+                this.mutationObserver.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['src', 'style', 'class']
+                });
+                Logger.debug('MutationObserver已启动');
+            } else {
+                // 如果body不存在，等待加载
+                const bodyWaitInterval = setInterval(() => {
+                    if (document.body) {
+                        clearInterval(bodyWaitInterval);
+                        this.mutationObserver.observe(document.body, {
+                            childList: true,
+                            subtree: true,
+                            attributes: true,
+                            attributeFilter: ['src', 'style', 'class']
+                        });
+                        Logger.debug('MutationObserver已延迟启动');
+                    }
+                }, 100);
+            }
+        },
+
+        /**
+         * 处理DOM变化
+         */
+        handleMutations(mutations) {
+            let videoElementFound = false;
+
+            for (const mutation of mutations) {
+                // 检查新增的节点
+                if (mutation.type === 'childList') {
+                    for (const node of mutation.addedNodes) {
+                        if (node.nodeType === Node.ELEMENT_NODE) {
+                            // 检查是否是视频元素
+                            if (node.tagName === 'VIDEO' || node.querySelector && node.querySelector('video')) {
+                                videoElementFound = true;
+                                Logger.debug('检测到新增视频元素');
+                            }
+
+                            // 检查是否是iframe
+                            if (node.tagName === 'IFRAME') {
+                                Logger.debug('检测到新增iframe');
+                                this.handleIframe(node);
+                            }
+                        }
+                    }
+                }
+
+                // 检查属性变化
+                if (mutation.type === 'attributes') {
+                    const target = mutation.target;
+                    if (target.tagName === 'VIDEO') {
+                        Logger.debug('视频元素属性变化');
+                        this.handleVideoAttributeChange(target, mutation.attributeName);
+                    }
+                }
+            }
+
+            // 如果发现新的视频元素，重新初始化视频控制
+            if (videoElementFound && State.videoElement === null) {
+                Logger.info('发现新视频元素，重新初始化视频控制');
+                VideoController.findVideoElement();
+            }
+        },
+
+        /**
+         * 处理iframe
+         */
+        handleIframe(iframe) {
+            try {
+                // 尝试访问iframe内容
+                const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
+                if (iframeDoc) {
+                    // 在iframe中查找视频
+                    const video = iframeDoc.querySelector('video');
+                    if (video) {
+                        Logger.info('在iframe中找到视频元素');
+                        State.setVideoElement(video);
+                    }
+                }
+            } catch (e) {
+                // 跨域iframe无法访问，忽略错误
+                Logger.debug('无法访问iframe内容（可能是跨域）');
+            }
+        },
+
+        /**
+         * 处理视频元素属性变化
+         */
+        handleVideoAttributeChange(video, attributeName) {
+            if (attributeName === 'src') {
+                Logger.debug('视频源变化');
+                // 可能需要重新应用速度设置
+                if (State.currentSpeed !== 1) {
+                    setTimeout(() => {
+                        VideoController.setSpeed(State.currentSpeed);
+                    }, 500);
+                }
+            }
+        },
+
+        /**
+         * 设置视频元素监听
+         */
+        setupVideoElementListener() {
+            // 监听视频元素的play事件
+            document.addEventListener('play', (e) => {
+                if (e.target.tagName === 'VIDEO') {
+                    Logger.debug('视频开始播放');
+                    this.handleVideoPlay(e.target);
+                }
+            }, true);
+
+            // 监听视频元素的pause事件
+            document.addEventListener('pause', (e) => {
+                if (e.target.tagName === 'VIDEO') {
+                    Logger.debug('视频暂停');
+                    this.handleVideoPause(e.target);
+                }
+            }, true);
+
+            // 监听视频元素的ended事件
+            document.addEventListener('ended', (e) => {
+                if (e.target.tagName === 'VIDEO') {
+                    Logger.debug('视频播放结束');
+                    this.handleVideoEnd(e.target);
+                }
+            }, true);
+
+            Logger.debug('视频元素事件监听已设置');
+        },
+
+        /**
+         * 处理视频播放
+         */
+        handleVideoPlay(video) {
+            // 确保视频元素已记录
+            if (!State.videoElement) {
+                State.setVideoElement(video);
+            }
+
+            // 应用当前速度设置
+            if (State.currentSpeed !== 1) {
+                VideoController.setSpeed(State.currentSpeed);
+            }
+
+            // 如果启用了检测规避，确保模拟在运行
+            if (State.simulationActive) {
+                DetectionBypass.startAll();
+            }
+        },
+
+        /**
+         * 处理视频暂停
+         */
+        handleVideoPause(video) {
+            Logger.debug('视频暂停处理');
+            // 可以在这里添加暂停时的处理逻辑
+        },
+
+        /**
+         * 处理视频结束
+         */
+        handleVideoEnd(video) {
+            Logger.info('视频播放结束');
+            // 可以在这里添加视频结束后的处理逻辑
+            // 例如自动播放下一个视频
+        },
+
+        /**
+         * 设置页面导航监听
+         */
+        setupNavigationListener() {
+            // 监听hashchange
+            window.addEventListener('hashchange', () => {
+                Logger.debug('页面hash变化');
+                this.handleNavigation();
+            });
+
+            // 监听popstate
+            window.addEventListener('popstate', () => {
+                Logger.debug('页面状态变化');
+                this.handleNavigation();
+            });
+
+            // 监听pushstate和replacestate
+            const originalPushState = history.pushState;
+            const originalReplaceState = history.replaceState;
+
+            history.pushState = function (...args) {
+                originalPushState.apply(this, args);
+                Logger.debug('页面pushState');
+                PageObserver.handleNavigation();
+            };
+
+            history.replaceState = function (...args) {
+                originalReplaceState.apply(this, args);
+                Logger.debug('页面replaceState');
+                PageObserver.handleNavigation();
+            };
+
+            Logger.debug('页面导航监听已设置');
+        },
+
+        /**
+         * 处理页面导航
+         */
+        handleNavigation() {
+            Logger.info('检测到页面导航');
+
+            // 清理当前状态
+            State.cleanup();
+
+            // 延迟重新初始化
+            setTimeout(() => {
+                Logger.info('重新初始化脚本');
+                this.reinitialize();
+            }, 1000);
+        },
+
+        /**
+         * 重新初始化脚本
+         */
+        reinitialize() {
+            Logger.info('开始重新初始化脚本');
+
+            // 重新初始化视频控制
+            VideoController.init();
+
+            // 重新初始化检测规避
+            DetectionBypass.init();
+
+            // 重新应用设置
+            if (State.currentSpeed !== 1) {
+                VideoController.setSpeed(State.currentSpeed);
+            }
+
+            if (State.simulationActive) {
+                DetectionBypass.startAll();
+            }
+
+            Logger.info('脚本重新初始化完成');
+        },
+
+        /**
+         * 监听网络请求
+         */
+        setupNetworkListener() {
+            // 监听fetch请求
+            const originalFetch = window.fetch;
+            window.fetch = function (...args) {
+                Logger.debug('检测到fetch请求');
+                return originalFetch.apply(this, args);
+            };
+
+            // 监听XMLHttpRequest
+            const originalXHROpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function (...args) {
+                Logger.debug('检测到XHR请求');
+                return originalXHROpen.apply(this, args);
+            };
+
+            Logger.debug('网络请求监听已设置');
+        },
+
+        /**
+         * 获取监听状态
+         */
+        getStatus() {
+            return {
+                initialized: this.initialized,
+                mutationObserverActive: !!this.mutationObserver,
+                videoElementExists: !!State.videoElement
+            };
+        },
+
+        /**
+         * 停止所有监听
+         */
+        stop() {
+            if (this.mutationObserver) {
+                this.mutationObserver.disconnect();
+                this.mutationObserver = null;
+            }
+            this.initialized = false;
+            Logger.info('页面监听已停止');
+        }
+    };
+
+    // ========================================
     // 脚本入口
     // ========================================
 
