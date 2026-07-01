@@ -12,12 +12,234 @@
 // @grant        GM_addStyle
 // @grant        GM_log
 // @grant        GM_registerMenuCommand
-// @run-at       document-end
+// @grant        unsafeWindow
+// @run-at       document-start
 // @license      MIT
 // ==/UserScript==
 
 (function () {
     'use strict';
+
+    // ========================================
+    // 早期注入：在网站脚本加载前就伪装环境
+    // 必须使用 unsafeWindow 才能影响真实页面
+    // ========================================
+
+    // 获取真实的window对象
+    const realWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const realNavigator = realWindow.navigator || navigator;
+    const realDocument = realWindow.document || document;
+
+    // 1. 移除webdriver标记
+    try {
+        Object.defineProperty(realNavigator, 'webdriver', {
+            get: () => false,
+            configurable: true
+        });
+    } catch (e) {}
+
+    // 2. 伪造plugins
+    try {
+        if (realNavigator.plugins.length < 3) {
+            const fakePlugins = [
+                { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 },
+                { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '', length: 1 },
+                { name: 'Native Client', filename: 'internal-nacl-plugin', description: '', length: 1 }
+            ];
+            fakePlugins.length = 3;
+            Object.defineProperty(realNavigator, 'plugins', {
+                get: () => fakePlugins,
+                configurable: true
+            });
+        }
+    } catch (e) {}
+
+    // 3. 伪造languages
+    try {
+        if (!realNavigator.languages || realNavigator.languages.length === 0) {
+            Object.defineProperty(realNavigator, 'languages', {
+                get: () => ['zh-CN', 'zh', 'en-US', 'en'],
+                configurable: true
+            });
+        }
+    } catch (e) {}
+
+    // 4. 注入假的QuickTracking SDK - 必须在网站脚本之前
+    const createMockQT = () => {
+        const listeners = {};
+        const mockQT = {
+            _version: '1.0.0',
+            _initialized: true,
+            _ready: true,
+            _config: {},
+            _queue: [],
+
+            send: function (event, data) { return true; },
+            set: function (key, value) { this._config[key] = value; return this; },
+            get: function (key) { return this._config[key] || null; },
+            on: function (event, callback) {
+                if (!listeners[event]) listeners[event] = [];
+                listeners[event].push(callback);
+                return this;
+            },
+            off: function (event, callback) {
+                if (listeners[event]) {
+                    listeners[event] = listeners[event].filter(cb => cb !== callback);
+                }
+                return this;
+            },
+            emit: function (event, data) {
+                if (listeners[event]) {
+                    listeners[event].forEach(cb => {
+                        try { cb(data); } catch (e) {}
+                    });
+                }
+                return this;
+            },
+            ready: function (callback) {
+                if (typeof callback === 'function') {
+                    try { setTimeout(() => callback(this), 0); } catch (e) {}
+                }
+                return this;
+            },
+            init: function (config) {
+                if (config) this._config = { ...this._config, ...config };
+                this._initialized = true;
+                this._ready = true;
+                this.emit('ready', this);
+                return this;
+            },
+            destroy: function () {
+                this._initialized = false;
+                this._ready = false;
+                return this;
+            },
+            // 阿里云SDK常用的方法
+            _sendPV: function () { return true; },
+            _sendEvent: function () { return true; },
+            _sendClick: function () { return true; },
+            _sendExpose: function () { return true; },
+            _sendGoldlog: function () { return true; },
+            _reportError: function () { return true; }
+        };
+
+        // 使方法不可枚举，更像真实的SDK
+        const result = {};
+        Object.keys(mockQT).forEach(key => {
+            if (typeof mockQT[key] === 'function') {
+                result[key] = mockQT[key];
+            } else {
+                Object.defineProperty(result, key, {
+                    value: mockQT[key],
+                    writable: true,
+                    configurable: true,
+                    enumerable: false
+                });
+            }
+        });
+        return result;
+    };
+
+    // 注入到真实的window - 使用Object.defineProperty防止被覆盖
+    try {
+        if (!realWindow.QT) {
+            const qt = createMockQT();
+            Object.defineProperty(realWindow, 'QT', {
+                get: () => qt,
+                set: () => {}, // 忽略网站的赋值
+                configurable: false
+            });
+        }
+    } catch (e) {
+        try { realWindow.QT = createMockQT(); } catch (e2) {}
+    }
+
+    try {
+        if (!realWindow.quickaplus) {
+            const qt = createMockQT();
+            // quickaplus既可以是对象也可以是函数
+            const quickaplusFn = function (...args) {
+                if (args.length === 0) return qt;
+                if (typeof args[0] === 'string') return qt.send(args[0], args[1]);
+                if (typeof args[0] === 'object') return qt.init(args[0]);
+                return qt;
+            };
+            // 复制方法到函数对象上
+            Object.keys(qt).forEach(key => {
+                quickaplusFn[key] = qt[key];
+            });
+            Object.defineProperty(realWindow, 'quickaplus', {
+                get: () => quickaplusFn,
+                set: () => {},
+                configurable: false
+            });
+        }
+    } catch (e) {
+        try { realWindow.quickaplus = createMockQT(); } catch (e2) {}
+    }
+
+    // 5. 拦截追踪请求 - 在网站脚本加载前就设置
+    try {
+        const trackingDomains = [
+            'quickaplus', 'quicktracking', 'sls-ewt', 'alicdn.com',
+            'log.aliyuncs.com', 'beacon', 'collect', 'analytics'
+        ];
+
+        const isTrackingURL = (url) => {
+            if (typeof url !== 'string') return false;
+            const lower = url.toLowerCase();
+            return trackingDomains.some(d => lower.includes(d));
+        };
+
+        // 创建模拟响应
+        const mockResponse = (url) => {
+            if (url.includes('.gif') || url.includes('beacon')) {
+                // 1x1透明GIF
+                const gif = new Uint8Array([0x47,0x49,0x46,0x38,0x39,0x61,0x01,0x00,0x01,0x00,0x80,0x00,0x00,0xff,0xff,0xff,0x00,0x00,0x00,0x21,0xf9,0x04,0x01,0x00,0x00,0x00,0x00,0x2c,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x00,0x02,0x02,0x44,0x01,0x00,0x3b]);
+                return new Response(gif, { status: 200, headers: { 'Content-Type': 'image/gif' } });
+            }
+            return new Response('{"success":true}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        };
+
+        // 拦截fetch - 使用真实的window.fetch
+        const origFetch = realWindow.fetch;
+        realWindow.fetch = function (url, opts) {
+            if (isTrackingURL(url)) return Promise.resolve(mockResponse(url));
+            return origFetch.apply(this, arguments);
+        };
+
+        // 拦截XHR
+        const origOpen = XMLHttpRequest.prototype.open;
+        const origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url, ...args) {
+            this._trackUrl = url;
+            this._isTrack = isTrackingURL(url);
+            return origOpen.apply(this, [method, url, ...args]);
+        };
+        XMLHttpRequest.prototype.send = function (...args) {
+            if (this._isTrack) {
+                const resp = mockResponse(this._trackUrl);
+                resp.text().then(t => {
+                    Object.defineProperty(this, 'status', { value: 200 });
+                    Object.defineProperty(this, 'readyState', { value: 4 });
+                    Object.defineProperty(this, 'responseText', { value: t });
+                    Object.defineProperty(this, 'response', { value: t });
+                    this.onload && this.onload();
+                });
+                return;
+            }
+            return origSend.apply(this, args);
+        };
+
+        // 拦截sendBeacon
+        const origBeacon = realNavigator.sendBeacon;
+        realNavigator.sendBeacon = function (url, data) {
+            if (isTrackingURL(url)) return true;
+            return origBeacon.apply(this, arguments);
+        };
+    } catch (e) {}
+
+    console.log('[EWT360] 环境伪装完成 (document-start)');
 
     // ========================================
     // 常量定义
@@ -592,9 +814,12 @@
         findVideoElement() {
             Logger.debug('开始查找视频元素');
 
+            // 使用真实的document对象
+            const doc = typeof unsafeWindow !== 'undefined' ? unsafeWindow.document : document;
+
             // 尝试所有选择器
             for (const selector of this.selectors) {
-                const video = document.querySelector(selector);
+                const video = doc.querySelector(selector);
                 if (video) {
                     State.setVideoElement(video);
                     Logger.info(`找到视频元素: ${selector}`);
@@ -613,9 +838,11 @@
          * 开始持续查找视频元素
          */
         startVideoSearch() {
+            const doc = typeof unsafeWindow !== 'undefined' ? unsafeWindow.document : document;
+
             const searchInterval = setInterval(() => {
                 for (const selector of this.selectors) {
-                    const video = document.querySelector(selector);
+                    const video = doc.querySelector(selector);
                     if (video) {
                         State.setVideoElement(video);
                         Logger.info(`延迟找到视频元素: ${selector}`);
@@ -670,30 +897,46 @@
             Logger.info('开始突破速度限制');
 
             try {
-                // 方法1: 直接修改playbackRate属性
-                const originalDescriptor = Object.getOwnPropertyDescriptor(
-                    HTMLMediaElement.prototype, 'playbackRate'
-                );
+                // 获取真实的window和document
+                const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+                const doc = win.document;
 
-                if (originalDescriptor) {
-                    Object.defineProperty(video, 'playbackRate', {
-                        get: function () {
-                            return originalDescriptor.get.call(this);
-                        },
-                        set: function (value) {
-                            // 移除速度限制
-                            originalDescriptor.set.call(this, value);
-                            Logger.debug(`设置播放速率: ${value}x`);
-                        },
-                        configurable: true
-                    });
+                Logger.debug(`window对象: ${win === window ? 'window' : 'unsafeWindow'}`);
+
+                // 获取真实的video元素
+                const realVideo = doc.querySelector('video');
+                Logger.debug(`video元素: ${realVideo ? '已找到' : '未找到'}`);
+
+                if (!realVideo) {
+                    Logger.error('未找到video元素');
+                    return false;
                 }
 
-                // 方法2: 覆盖网站的速度限制函数
-                this.overrideSiteSpeedLimit();
+                // 获取Video.js播放器实例
+                const playerDiv = doc.querySelector('[id^="vjs_video"]');
+                Logger.debug(`播放器容器: ${playerDiv ? '已找到' : '未找到'}`);
 
+                const player = playerDiv ? playerDiv.player : null;
+                Logger.debug(`播放器实例: ${player ? '已找到' : '未找到'}`);
+
+                if (player) {
+                    Logger.info('找到Video.js播放器，开始绕过限制');
+
+                    // 完全禁用trigger函数（和控制台测试一样的方法）
+                    player.trigger = function () {};
+
+                    // 保存引用
+                    this._player = player;
+                    this._realVideo = realVideo;
+                    this.limitBroken = true;
+
+                    Logger.info('Video.js速度限制绕过成功');
+                    return true;
+                }
+
+                Logger.warn('未找到Video.js播放器');
+                this._realVideo = realVideo;
                 this.limitBroken = true;
-                Logger.info('速度限制突破成功');
                 return true;
 
             } catch (e) {
@@ -703,43 +946,9 @@
         },
 
         /**
-         * 覆盖网站的速度限制
-         */
-        overrideSiteSpeedLimit() {
-            // 尝试覆盖常见的速度限制实现
-            try {
-                // 覆盖可能的速度限制函数
-                if (window.player && typeof window.player.setSpeed === 'function') {
-                    const originalSetSpeed = window.player.setSpeed;
-                    window.player.setSpeed = function (speed) {
-                        Logger.debug(`绕过速度限制: ${speed}x`);
-                        return originalSetSpeed.call(this, speed);
-                    };
-                }
-
-                // 覆盖可能的速率检查
-                if (window.checkSpeed) {
-                    window.checkSpeed = function () {
-                        return true;
-                    };
-                }
-
-                Logger.debug('网站速度限制函数已覆盖');
-            } catch (e) {
-                Logger.debug('覆盖网站速度限制时出错（可能是正常的）', e);
-            }
-        },
-
-        /**
          * 设置播放速度
          */
         setSpeed(speed) {
-            const video = State.videoElement;
-            if (!video) {
-                Logger.error('无法设置速度：视频元素不存在');
-                return false;
-            }
-
             // 确保已突破限制
             if (!this.limitBroken) {
                 this.breakSpeedLimit();
@@ -750,14 +959,65 @@
             const clampedSpeed = Math.max(speedConfig.min, Math.min(speedConfig.max, speed));
 
             try {
+                // 获取真实的video元素
+                const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+                const video = win.document.querySelector('video') || this._realVideo || State.videoElement;
+
+                if (!video) {
+                    Logger.error('无法设置速度：视频元素不存在');
+                    return false;
+                }
+
+                Logger.debug(`设置速度: ${clampedSpeed}x`);
+                Logger.debug(`video元素标签: ${video.tagName}, id: ${video.id}`);
+                Logger.debug(`当前播放状态: paused=${video.paused}, readyState=${video.readyState}`);
+
+                // 直接设置速度
                 video.playbackRate = clampedSpeed;
+
+                // 验证设置是否成功
+                const actualRate = video.playbackRate;
+                Logger.info(`播放速度已设置: ${actualRate}x`);
+
+                // 启动速度监控，防止网站重置速度
+                this.startSpeedMonitor(clampedSpeed);
+
                 State.setSpeed(clampedSpeed);
-                Logger.info(`播放速度已设置: ${clampedSpeed}x`);
                 return true;
             } catch (e) {
                 Logger.error('设置播放速度失败', e);
                 return false;
             }
+        },
+
+        /**
+         * 启动速度监控，防止网站重置速度
+         */
+        startSpeedMonitor(targetSpeed) {
+            // 清除旧的监控
+            if (this._speedMonitor) {
+                clearInterval(this._speedMonitor);
+            }
+
+            // 每500ms检查一次速度，如果被重置就重新设置
+            this._speedMonitor = setInterval(() => {
+                try {
+                    const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+                    const video = win.document.querySelector('video') || this._realVideo || State.videoElement;
+
+                    if (!video || video.paused || video.ended) {
+                        return;
+                    }
+
+                    const currentRate = video.playbackRate;
+                    if (Math.abs(currentRate - targetSpeed) > 0.1) {
+                        Logger.debug(`速度被重置为 ${currentRate}x，重新设置为 ${targetSpeed}x`);
+                        video.playbackRate = targetSpeed;
+                    }
+                } catch (e) {
+                    // 忽略监控错误
+                }
+            }, 500);
         },
 
         /**
@@ -784,6 +1044,44 @@
         resetSpeed() {
             const defaultSpeed = Config.get('speed.default');
             return this.setSpeed(defaultSpeed);
+        },
+
+        /**
+         * 恢复原始状态
+         */
+        restore() {
+            Logger.info('恢复视频控制原始状态');
+
+            // 停止速度监控
+            if (this._speedMonitor) {
+                clearInterval(this._speedMonitor);
+                this._speedMonitor = null;
+            }
+
+            // 恢复原始播放速度
+            try {
+                const video = this._realVideo || State.videoElement;
+                if (video) {
+                    video.playbackRate = 1;
+                }
+            } catch (e) {
+                Logger.debug('恢复播放速度失败', e);
+            }
+
+            // 恢复原始trigger函数
+            if (this._player && this._originalTrigger) {
+                try {
+                    this._player.trigger = this._originalTrigger;
+                } catch (e) {
+                    Logger.debug('恢复trigger函数失败', e);
+                }
+            }
+
+            // 重置状态
+            this.limitBroken = false;
+            this._realVideo = null;
+            this._player = null;
+            this._originalTrigger = null;
         },
 
         /**
@@ -903,8 +1201,232 @@
          */
         init() {
             Logger.info('初始化检测规避模块');
+            this.hideScriptElements();
             this.bypassVisibilityCheck();
             this.bypassFocusCheck();
+            this.bypassDebuggerDetection();
+            this.interceptDetectionScripts();
+            this.spoofNavigatorProperties();
+            this.injectFakeTrackingSDK();
+        },
+
+        /**
+         * 隐藏脚本相关元素和痕迹
+         */
+        hideScriptElements() {
+            Logger.info('隐藏脚本元素');
+
+            // 隐藏脚本面板的默认样式（避免被检测）
+            const style = document.createElement('style');
+            style.textContent = `
+                /* 确保脚本面板不被轻易检测到 */
+                #ewt360-helper-panel {
+                    display: none !important;
+                }
+                #ewt360-helper-panel.ewt360-visible {
+                    display: block !important;
+                }
+            `;
+            document.head.appendChild(style);
+
+            // 覆盖一些可能被检测的属性
+            try {
+                // 使脚本相关的全局变量不可枚举
+                Object.defineProperty(window, 'ewt360Helper', {
+                    value: undefined,
+                    writable: false,
+                    enumerable: false,
+                    configurable: false
+                });
+            } catch (e) {
+                // 忽略错误
+            }
+        },
+
+        /**
+         * 伪造Navigator属性，避免被检测为自动化工具
+         */
+        spoofNavigatorProperties() {
+            Logger.info('伪造Navigator属性');
+
+            try {
+                // 移除webdriver标记
+                Object.defineProperty(navigator, 'webdriver', {
+                    get: () => false,
+                    configurable: true
+                });
+
+                // 确保plugins存在
+                if (navigator.plugins.length === 0) {
+                    Object.defineProperty(navigator, 'plugins', {
+                        get: () => {
+                            const plugins = [
+                                { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+                                { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
+                                { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
+                            ];
+                            plugins.length = 3;
+                            return plugins;
+                        },
+                        configurable: true
+                    });
+                }
+
+                // 确保languages存在
+                if (!navigator.languages || navigator.languages.length === 0) {
+                    Object.defineProperty(navigator, 'languages', {
+                        get: () => ['zh-CN', 'zh', 'en-US', 'en'],
+                        configurable: true
+                    });
+                }
+
+                // 伪造hardwareConcurrency
+                if (!navigator.hardwareConcurrency) {
+                    Object.defineProperty(navigator, 'hardwareConcurrency', {
+                        get: () => 8,
+                        configurable: true
+                    });
+                }
+
+                // 伪造deviceMemory
+                if (!navigator.deviceMemory) {
+                    Object.defineProperty(navigator, 'deviceMemory', {
+                        get: () => 8,
+                        configurable: true
+                    });
+                }
+
+                Logger.info('Navigator属性伪造成功');
+            } catch (e) {
+                Logger.error('Navigator属性伪造失败', e);
+            }
+        },
+
+        /**
+         * 注入假的追踪SDK，让网站认为追踪正常工作
+         */
+        injectFakeTrackingSDK() {
+            Logger.info('注入假的追踪SDK');
+
+            try {
+                // 创建QuickTracking SDK的模拟对象
+                const createMockQT = () => {
+                    const mockQT = {
+                        _version: '1.0.0',
+                        _initialized: true,
+                        _ready: true,
+                        _queue: [],
+                        _listeners: {},
+
+                        // 核心方法
+                        send: function (event, data) {
+                            Logger.debug(`[QT Mock] send: ${event}`, data);
+                            return true;
+                        },
+                        set: function (key, value) {
+                            Logger.debug(`[QT Mock] set: ${key}`, value);
+                            return this;
+                        },
+                        get: function (key) {
+                            Logger.debug(`[QT Mock] get: ${key}`);
+                            return null;
+                        },
+                        on: function (event, callback) {
+                            if (!this._listeners[event]) this._listeners[event] = [];
+                            this._listeners[event].push(callback);
+                            return this;
+                        },
+                        off: function (event, callback) {
+                            if (this._listeners[event]) {
+                                this._listeners[event] = this._listeners[event].filter(cb => cb !== callback);
+                            }
+                            return this;
+                        },
+                        emit: function (event, data) {
+                            if (this._listeners[event]) {
+                                this._listeners[event].forEach(cb => cb(data));
+                            }
+                            return this;
+                        },
+                        ready: function (callback) {
+                            if (typeof callback === 'function') {
+                                setTimeout(() => callback(this), 10);
+                            }
+                            return this;
+                        },
+                        init: function (config) {
+                            Logger.debug('[QT Mock] init', config);
+                            this._initialized = true;
+                            this._ready = true;
+                            return this;
+                        },
+                        destroy: function () {
+                            this._initialized = false;
+                            this._ready = false;
+                            return this;
+                        }
+                    };
+
+                    // 使属性不可枚举，更像真实的SDK
+                    Object.keys(mockQT).forEach(key => {
+                        if (typeof mockQT[key] !== 'function') {
+                            Object.defineProperty(mockQT, key, {
+                                value: mockQT[key],
+                                writable: true,
+                                configurable: true,
+                                enumerable: false
+                            });
+                        }
+                    });
+
+                    return mockQT;
+                };
+
+                // 注入到window对象
+                if (!window.QT) {
+                    window.QT = createMockQT();
+                }
+
+                // 也注入到window.quickaplus（QuickTracking的另一个全局变量）
+                if (!window.quickaplus) {
+                    window.quickaplus = createMockQT();
+                }
+
+                // 确保quickaplus是一个函数（某些版本的SDK要求这样）
+                if (typeof window.quickaplus !== 'function') {
+                    const originalQT = window.quickaplus;
+                    window.quickaplus = function (...args) {
+                        Logger.debug('[quickaplus Mock] called with', args);
+                        if (args.length === 0) return originalQT;
+                        if (typeof args[0] === 'string') {
+                            return originalQT.send(args[0], args[1]);
+                        }
+                        if (typeof args[0] === 'object') {
+                            return originalQT.init(args[0]);
+                        }
+                        return originalQT;
+                    };
+                    // 复制属性
+                    Object.keys(originalQT).forEach(key => {
+                        window.quickaplus[key] = originalQT[key];
+                    });
+                }
+
+                // 模拟SDK加载完成事件
+                setTimeout(() => {
+                    try {
+                        window.dispatchEvent(new Event('qt_ready'));
+                        window.dispatchEvent(new Event('quickaplus_ready'));
+                        document.dispatchEvent(new Event('qt_sdk_loaded'));
+                    } catch (e) {
+                        // 忽略
+                    }
+                }, 100);
+
+                Logger.info('追踪SDK注入成功');
+            } catch (e) {
+                Logger.error('追踪SDK注入失败', e);
+            }
         },
 
         /**
@@ -965,9 +1487,13 @@
          */
         simulateMouseMove() {
             try {
+                // 获取正确的window对象
+                const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+                const doc = win.document || document;
+
                 // 生成随机位置（在视口范围内）
-                const viewportWidth = window.innerWidth;
-                const viewportHeight = window.innerHeight;
+                const viewportWidth = win.innerWidth || 1920;
+                const viewportHeight = win.innerHeight || 1080;
 
                 // 随机移动距离（10-100像素）
                 const deltaX = Utils.random(-100, 100);
@@ -977,21 +1503,20 @@
                 const newX = Math.max(0, Math.min(viewportWidth, this.lastMouseX + deltaX));
                 const newY = Math.max(0, Math.min(viewportHeight, this.lastMouseY + deltaY));
 
-                // 创建鼠标移动事件
+                // 创建鼠标移动事件 - 不使用view属性避免错误
                 const mouseEvent = new MouseEvent('mousemove', {
                     bubbles: true,
                     cancelable: true,
-                    view: window,
                     clientX: newX,
                     clientY: newY,
-                    screenX: newX + window.screenX,
-                    screenY: newY + window.screenY,
+                    screenX: newX + (win.screenX || 0),
+                    screenY: newY + (win.screenY || 0),
                     movementX: deltaX,
                     movementY: deltaY
                 });
 
                 // 分发事件到document
-                document.dispatchEvent(mouseEvent);
+                doc.dispatchEvent(mouseEvent);
 
                 // 更新位置记录
                 this.lastMouseX = newX;
@@ -1041,6 +1566,9 @@
          */
         simulateKeyPress() {
             try {
+                // 获取正确的document对象
+                const doc = typeof unsafeWindow !== 'undefined' ? unsafeWindow.document : document;
+
                 // 常见的无害按键
                 const keys = [
                     'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
@@ -1078,9 +1606,9 @@
                 });
 
                 // 分发事件
-                document.dispatchEvent(keyDownEvent);
+                doc.dispatchEvent(keyDownEvent);
                 setTimeout(() => {
-                    document.dispatchEvent(keyUpEvent);
+                    doc.dispatchEvent(keyUpEvent);
                 }, Utils.random(50, 150));
 
                 // 更新记录
@@ -1192,6 +1720,182 @@
                 Logger.info('焦点检测绕过成功');
             } catch (e) {
                 Logger.error('绕过焦点检测失败', e);
+            }
+        },
+
+        /**
+         * 绕过调试器检测
+         */
+        bypassDebuggerDetection() {
+            Logger.info('绕过调试器检测');
+
+            try {
+                // 覆盖debugger语句
+                const originalFunction = Function;
+                Function = function (...args) {
+                    if (args.length > 0 && args[args.length - 1].includes('debugger')) {
+                        args[args.length - 1] = args[args.length - 1].replace(/debugger\s*;?/g, '');
+                    }
+                    return originalFunction.apply(this, args);
+                };
+                Function.prototype = originalFunction.prototype;
+
+                // 阻止console.clear
+                console.clear = function () {};
+
+                // 保持console.log等方法正常，但添加延迟避免检测
+                const originalLog = console.log;
+                console.log = function (...args) {
+                    setTimeout(() => originalLog.apply(console, args), 10);
+                };
+
+                Logger.info('调试器检测绕过成功');
+            } catch (e) {
+                Logger.error('绕过调试器检测失败', e);
+            }
+        },
+
+        /**
+         * 拦截检测脚本
+         */
+        interceptDetectionScripts() {
+            Logger.info('拦截检测脚本');
+
+            try {
+                // 需要拦截的追踪/检测相关关键词
+                const trackingKeywords = [
+                    'quickaplus', 'quicktracking', 'sls-ewt', 'alicdn.com',
+                    'detect', 'check', 'verify', 'monitor', 'analytics',
+                    'beacon', 'log', 'track', 'collect', 'report'
+                ];
+
+                // 判断是否应该拦截的URL
+                const shouldIntercept = (url) => {
+                    if (typeof url !== 'string') return false;
+                    const lowerUrl = url.toLowerCase();
+                    return trackingKeywords.some(keyword => lowerUrl.includes(keyword));
+                };
+
+                // 创建模拟的成功响应
+                const createMockResponse = (url) => {
+                    // 根据URL类型返回不同的模拟响应
+                    if (url.includes('.gif') || url.includes('v.gif') || url.includes('beacon')) {
+                        // 图片追踪 - 返回1x1透明GIF
+                        return new Response(
+                            new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b]),
+                            {
+                                status: 200,
+                                headers: { 'Content-Type': 'image/gif' }
+                            }
+                        );
+                    }
+                    if (url.includes('.js')) {
+                        // JS脚本 - 返回空函数
+                        return new Response('/* mock */', {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/javascript' }
+                        });
+                    }
+                    if (url.includes('log') || url.includes('track')) {
+                        // 日志/追踪请求 - 返回成功JSON
+                        return new Response('{"code":200,"success":true}', {
+                            status: 200,
+                            headers: { 'Content-Type': 'application/json' }
+                        });
+                    }
+                    // 默认返回空JSON
+                    return new Response('{}', {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                };
+
+                // 拦截fetch请求
+                const originalFetch = window.fetch;
+                window.fetch = function (url, options) {
+                    if (shouldIntercept(url)) {
+                        Logger.debug(`拦截fetch请求: ${url}`);
+                        return Promise.resolve(createMockResponse(url));
+                    }
+                    return originalFetch.apply(this, arguments);
+                };
+
+                // 拦截XMLHttpRequest
+                const originalXHROpen = XMLHttpRequest.prototype.open;
+                const originalXHRSend = XMLHttpRequest.prototype.send;
+                const originalXHRSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+
+                XMLHttpRequest.prototype.open = function (method, url, ...args) {
+                    this._url = url;
+                    this._shouldIntercept = shouldIntercept(url);
+                    if (this._shouldIntercept) {
+                        Logger.debug(`拦截XHR请求: ${url}`);
+                    }
+                    return originalXHROpen.apply(this, [method, url, ...args]);
+                };
+
+                XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+                    if (this._shouldIntercept) return; // 跳过设置请求头
+                    return originalXHRSetHeader.apply(this, arguments);
+                };
+
+                XMLHttpRequest.prototype.send = function (...args) {
+                    if (this._shouldIntercept) {
+                        // 模拟成功响应
+                        const mockResponse = createMockResponse(this._url);
+                        mockResponse.text().then(text => {
+                            Object.defineProperty(this, 'status', { value: 200, writable: false });
+                            Object.defineProperty(this, 'readyState', { value: 4, writable: false });
+                            Object.defineProperty(this, 'responseText', { value: text, writable: false });
+                            Object.defineProperty(this, 'response', { value: text, writable: false });
+                            if (this.onreadystatechange) this.onreadystatechange();
+                            if (this.onload) this.onload();
+                        });
+                        return;
+                    }
+                    return originalXHRSend.apply(this, args);
+                };
+
+                // 拦截navigator.sendBeacon
+                const originalSendBeacon = navigator.sendBeacon;
+                navigator.sendBeacon = function (url, data) {
+                    if (shouldIntercept(url)) {
+                        Logger.debug(`拦截sendBeacon: ${url}`);
+                        return true; // 返回成功
+                    }
+                    return originalSendBeacon.apply(this, arguments);
+                };
+
+                // 阻止CORB阻止的响应被检测到
+                // 覆盖Response构造函数来处理被阻止的响应
+                const originalResponse = window.Response;
+                window.Response = function (body, init) {
+                    // 如果body是空的且是追踪相关URL，提供模拟内容
+                    if (!body && init && init.status === 200) {
+                        return new originalResponse('{}', init);
+                    }
+                    return new originalResponse(body, init);
+                };
+                window.Response.prototype = originalResponse.prototype;
+
+                // 确保QuickTracking SDK认为自己已初始化成功
+                // 创建一个假的QT对象
+                if (!window.QT) {
+                    window.QT = {
+                        _initialized: true,
+                        _ready: true,
+                        send: function () {},
+                        set: function () {},
+                        get: function () { return null; },
+                        on: function () {},
+                        off: function () {},
+                        emit: function () {}
+                    };
+                }
+
+                Logger.info('检测脚本拦截成功');
+            } catch (e) {
+                Logger.error('拦截检测脚本失败', e);
             }
         },
 
@@ -1700,6 +2404,7 @@
             // 创建面板容器
             this.panel = document.createElement('div');
             this.panel.id = 'ewt360-helper-panel';
+            this.panel.className = 'ewt360-visible'; // 默认显示
             this.panel.innerHTML = this.getPanelHTML();
 
             // 添加样式
@@ -1837,6 +2542,11 @@
                     z-index: 999999;
                     user-select: none;
                     transition: opacity 0.3s ease;
+                    display: none;
+                }
+
+                #ewt360-helper-panel.ewt360-visible {
+                    display: block !important;
                 }
 
                 #ewt360-helper-panel.minimized {
@@ -2457,10 +3167,12 @@
             VideoController.init();
 
             // 突破速度限制
-            VideoController.breakSpeedLimit();
+            const limitBroken = VideoController.breakSpeedLimit();
+            Logger.debug(`速度限制突破结果: ${limitBroken}`);
 
             // 应用当前速度
-            VideoController.setSpeed(State.currentSpeed);
+            const speedSet = VideoController.setSpeed(State.currentSpeed);
+            Logger.debug(`速度设置结果: ${speedSet}`);
 
             // 启动检测规避
             DetectionBypass.startAll();
@@ -2599,6 +3311,7 @@
          * 更新日志显示
          */
         updateLog(logEntry) {
+            if (!this.panel) return;
             const logContent = this.panel.querySelector('.ewt360-log-content');
             if (!logContent) return;
 
@@ -2640,7 +3353,7 @@
          */
         show() {
             if (this.panel) {
-                this.panel.style.display = 'block';
+                this.panel.classList.add('ewt360-visible');
                 this.isVisible = true;
                 Logger.debug('面板已显示');
             }
@@ -2651,7 +3364,7 @@
          */
         hide() {
             if (this.panel) {
-                this.panel.style.display = 'none';
+                this.panel.classList.remove('ewt360-visible');
                 this.isVisible = false;
                 Logger.debug('面板已隐藏');
             }
@@ -2785,7 +3498,11 @@
         });
     }
 
-    // 启动脚本
-    main();
+    // 启动脚本 - 等待DOM准备好
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => main());
+    } else {
+        main();
+    }
 
 })();
